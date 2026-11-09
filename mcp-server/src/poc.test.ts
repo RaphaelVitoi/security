@@ -7,23 +7,17 @@
 import { describe, it, vi, expect } from 'vitest';
 import { promises as fs, PathLike } from 'fs';
 import { runPoc } from './poc.js';
+import path from 'path';
 import { POC_DIR, PATH_TRAVERSAL_TEMP_FILE } from './constants.js';
 
 describe('runPoc', () => {
   const mockPath = {
-    dirname: (p: string) => p.substring(0, p.lastIndexOf('/')),
-    resolve: (p1: string, p2?: string) => {
-      if (p2 && p2.startsWith('/')) return p2;
-      if (p2) return p1 + '/' + p2;
-      return p1;
-    },
-    join: (...paths: string[]) => paths.join('/'),
-    extname: (p: string) => {
-      const idx = p.lastIndexOf('.');
-      return idx !== -1 ? p.substring(idx) : '';
-    },
-    basename: (p: string) => p.substring(p.lastIndexOf('/') + 1),
-    sep: '/',
+    dirname: (p: string) => path.dirname(p),
+    resolve: (p1: string, p2?: string) => (p2 ? path.resolve(p1, p2) : path.resolve(p1)),
+    join: (...paths: string[]) => path.join(...paths),
+    extname: (p: string) => path.extname(p),
+    basename: (p: string) => path.basename(p),
+    sep: path.sep,
   };
 
   it('should execute a Node.js file', async () => {
@@ -152,4 +146,5 @@ describe('runPoc', () => {
     expect(mockUnlink).toHaveBeenCalledWith(expect.stringContaining(PATH_TRAVERSAL_TEMP_FILE));
   });
 });
+
 

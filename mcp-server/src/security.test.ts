@@ -5,7 +5,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { findLineNumbers } from './security';
+import { findLineNumbers } from './security.js';
 import path from 'path';
 
 type ParsedResult = {

@@ -5,7 +5,7 @@
  */
 
 import { expect, describe, it, beforeAll, afterAll } from 'vitest';
-import { isGitHubRepository, getAuditScope, getFilesToAudit, getLineCount } from './filesystem';
+import { isGitHubRepository, getAuditScope, getFilesToAudit, getLineCount } from './filesystem.js';
 import { execSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';

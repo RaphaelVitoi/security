@@ -5,29 +5,42 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { promises as fs } from 'fs';
-import path from 'path';
+import { existsSync, readFileSync, promises as fs } from 'node:fs';
+import path from 'node:path';
 import { IGNORED_EXTENSIONS, IGNORED_FILES, IGNORED_FOLDERS } from './constants.js';
+
+const FIXED_GIT_CANDIDATES = [
+  String.raw`C:\Program Files\Git\cmd\git.exe`,
+  String.raw`C:\Program Files\Git\bin\git.exe`,
+  '/usr/bin/git',
+  '/usr/local/bin/git',
+  '/opt/homebrew/bin/git',
+];
+
+const GIT_EXECUTABLE =
+  FIXED_GIT_CANDIDATES.find((candidate) => existsSync(candidate)) ?? 'git';
+
+const runGit = (args: string[]): string => {
+  try {
+    return (
+      spawnSync(GIT_EXECUTABLE, args, {
+        encoding: 'utf-8',
+      }).stdout || ''
+    ).trim();
+  } catch {
+    // Ignore git execution errors when outside a git repo or git is unavailable
+    return '';
+  }
+};
 
 /**
  * Checks if the current directory is a GitHub repository.
  * @returns True if the current directory is a GitHub repository, false otherwise.
  */
 export const isGitHubRepository = (): boolean => {
-  try {
-    const remotes = (
-      spawnSync('git', ['remote', '-v'], {
-        encoding: 'utf-8',
-      }).stdout || ''
-    ).trim();
-
-    const pattern = /github\.com/;
-
-    return pattern.test(remotes);
-  } catch (_error) {
-    return false;
-  }
+  const remotes = runGit(['remote', '-v']);
+  const pattern = /github\.com/;
+  return pattern.test(remotes);
 };
 
 /**
@@ -50,17 +63,7 @@ export function getAuditScope(base?: string, head?: string): string {
     else if (isGitHubRepository()) {
         args.push('--merge-base', 'origin/HEAD');
     }
-    try {
-        const diff = (
-        spawnSync('git', args, {
-            encoding: 'utf-8',
-        }).stdout || ''
-        ).trim();
-
-        return diff;
-    } catch (_error) {
-        return "";
-    }
+    return runGit(args);
 }
 
 /**
@@ -70,21 +73,11 @@ export function getAuditScope(base?: string, head?: string): string {
  */
 export function getFilesToAudit(): string[] {
   try {
-    const trackedFiles = (
-      spawnSync('git', ['ls-files'], {
-        encoding: 'utf-8',
-      }).stdout || ''
-    )
-      .trim()
-      .split('\n');
+    const trackedOutput = runGit(['ls-files']);
+    const trackedFiles = trackedOutput ? trackedOutput.split('\n') : [];
 
-    const untrackedFiles = (
-      spawnSync('git', ['ls-files', '--others', '--exclude-standard'], {
-        encoding: 'utf-8',
-      }).stdout || ''
-    )
-      .trim()
-      .split('\n');
+    const untrackedOutput = runGit(['ls-files', '--others', '--exclude-standard']);
+    const untrackedFiles = untrackedOutput ? untrackedOutput.split('\n') : [];
 
     const allFiles = [...trackedFiles, ...untrackedFiles].filter((f) => f !== '');
 

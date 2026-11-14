@@ -5,8 +5,67 @@
  */
 
 import { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import { promises as fs } from 'fs';
-import path from 'path';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+
+export interface SecurityDependencies {
+  fs: typeof fs;
+  path: typeof path;
+}
+
+const DEFAULT_SECURITY_DEPS: SecurityDependencies = { fs, path };
+
+function buildLineIndex(lines: string[]): Map<string, number[]> {
+  const lineToNumbers = new Map<string, number[]>();
+  for (let i = 0; i < lines.length; i++) {
+    const trimmedLine = lines[i].trim();
+    const existing = lineToNumbers.get(trimmedLine);
+    if (existing) {
+      existing.push(i + 1);
+    } else {
+      lineToNumbers.set(trimmedLine, [i + 1]);
+    }
+  }
+  return lineToNumbers;
+}
+
+function matchesAtLine(
+  lines: string[],
+  snippetLines: string[],
+  potentialStartLine: number
+): boolean {
+  for (let j = 1; j < snippetLines.length; j++) {
+    const fileLineIndex = potentialStartLine - 1 + j;
+    if (
+      fileLineIndex >= lines.length ||
+      lines[fileLineIndex].trim() !== snippetLines[j].trim()
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function findMatchingSpan(
+  lines: string[],
+  snippetLines: string[]
+): { startLine: number; endLine: number } | null {
+  const lineToNumbers = buildLineIndex(lines);
+  const candidates = lineToNumbers.get(snippetLines[0].trim());
+  if (!candidates) {
+    return null;
+  }
+
+  for (const potentialStartLine of candidates) {
+    if (matchesAtLine(lines, snippetLines, potentialStartLine)) {
+      return {
+        startLine: potentialStartLine,
+        endLine: potentialStartLine + snippetLines.length - 1,
+      };
+    }
+  }
+  return null;
+}
 
 export async function findLineNumbers(
   {
@@ -16,7 +75,7 @@ export async function findLineNumbers(
     filePath: string;
     snippet: string;
   },
-  dependencies: { fs: typeof fs; path: typeof path } = { fs, path }
+  dependencies: SecurityDependencies = DEFAULT_SECURITY_DEPS
 ): Promise<CallToolResult> {
   try {
     const CWD = process.cwd();
@@ -36,13 +95,9 @@ export async function findLineNumbers(
       };
     }
     const content = await dependencies.fs.readFile(safeFilePath, 'utf-8');
-    const lines = content.split('\n');
-    const snippetLines = snippet.trim().split('\n');
-    const snippetLineCount = snippetLines.length;
-    let startLine = -1;
-    let endLine = -1;
+    const trimmedSnippet = snippet.trim();
 
-    if (!snippet.trim()) {
+    if (!trimmedSnippet) {
       return {
         content: [
           {
@@ -53,38 +108,11 @@ export async function findLineNumbers(
       };
     }
 
-    const lineToNumbers = new Map<string, number[]>();
-    for (let i = 0; i < lines.length; i++) {
-      const trimmedLine = lines[i].trim();
-      if (!lineToNumbers.has(trimmedLine)) {
-        lineToNumbers.set(trimmedLine, []);
-      }
-      lineToNumbers.get(trimmedLine)!.push(i + 1);
-    }
+    const lines = content.split('\n');
+    const snippetLines = trimmedSnippet.split('\n');
+    const span = findMatchingSpan(lines, snippetLines);
 
-    const firstSnippetLine = snippetLines[0].trim();
-    if (lineToNumbers.has(firstSnippetLine)) {
-      for (const potentialStartLine of lineToNumbers.get(firstSnippetLine)!) {
-        let matchFound = true;
-        for (let j = 1; j < snippetLineCount; j++) {
-          const fileLineIndex = potentialStartLine - 1 + j;
-          if (
-            fileLineIndex >= lines.length ||
-            lines[fileLineIndex].trim() !== snippetLines[j].trim()
-          ) {
-            matchFound = false;
-            break;
-          }
-        }
-        if (matchFound) {
-          startLine = potentialStartLine;
-          endLine = potentialStartLine + snippetLineCount - 1;
-          break;
-        }
-      }
-    }
-
-    if (startLine === -1 || endLine === -1) {
+    if (!span) {
       return {
         content: [
           {
@@ -94,6 +122,8 @@ export async function findLineNumbers(
         ],
       };
     }
+
+    const { startLine, endLine } = span;
 
     return {
       content: [

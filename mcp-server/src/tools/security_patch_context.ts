@@ -6,13 +6,13 @@
 
 import { z } from 'zod';
 import { loadKnowledge, VulnerabilityType } from '../knowledge.js';
-import { promises as fs } from 'fs';
+import { promises as fs } from 'node:fs';
 
 export const SECURITY_PATCH_CONTEXT_TOOL_NAME = 'security_patch_context';
 export const SECURITY_PATCH_CONTEXT_TOOL_DESCRIPTION = 'Fetches context about a security vulnerability in a given file. Do not call this tool directly from a user prompt; instead, you MUST invoke the `security-patcher` skill, which will orchestrate the use of this tool and the patching process.';
 
 export const SecurityPatchContextArgsSchema = z.object({
-  vulnerability: z.nativeEnum(VulnerabilityType).describe('The type of vulnerability to patch. You must infer this from the user\'s request or the problem context.'),
+  vulnerability: z.enum(VulnerabilityType).describe('The type of vulnerability to patch. You must infer this from the user\'s request or the problem context.'),
   filePath: z.string().describe('The absolute path to the file that needs patching. You must provide the exact path.'),
   pocFilePath: z.string().describe('The absolute path to the PoC file that demonstrates the vulnerability. You must provide the exact path, or an empty string if the PoC does not exist.'),
   vulnerabilityContext: z.string().describe('A description of the vulnerability and where it occurs (line numbers, etc). You must extract this from the context.'),

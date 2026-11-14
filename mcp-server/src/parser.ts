@@ -36,7 +36,7 @@ const FIELD_NAMES = [
   'Recommendation',
 ].join('|'); // add labels here
 const patternCache = new Map<string, RegExp>();
-const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
 
 /**
  * Builds and caches a regex pattern for a given label to extract its content from a markdown section.
@@ -50,7 +50,7 @@ const buildPattern = (label: string) => {
   if (patternCache.has(key)) return patternCache.get(key)!;
   const escapedLabel = escapeRegExp(label);
   const rx = new RegExp(
-    `(?:-?\\s*\\**)?${escapedLabel}\\**:\\s*([\\s\\S]*?)(?=\\n(?:-?\\s*\\**)?(?:${FIELD_NAMES})|$)`,
+    String.raw`(?:-?\s*\**)?${escapedLabel}\**:\s*([\s\S]*?)(?=\n(?:-?\s*\**)?(?:${FIELD_NAMES})|$)`,
     'i'
   );
   patternCache.set(key, rx);
@@ -67,7 +67,7 @@ const buildPattern = (label: string) => {
  */
 function extractFromSection(section: string, label: string): string | null {
   const pattern = buildPattern(label);
-  const match = section.match(pattern);
+  const match = pattern.exec(section);
   return match ? match[1].trim() : null;
 }
 
@@ -86,17 +86,17 @@ function parseLocation(locationStr: string | null): Location {
   const cleanStr = locationStr.replace(/`/g, '').trim();
   // Regex: path/file.ext:start-end or path/file.ext:line
   // Matches: file.ext:12-34 OR file.ext:12 OR file.ext
-  const match = cleanStr.match(/^([^:]+)(?::(\d+)(?:-(\d+))?)?$/);
+  const match = /^([^:]+)(?::(\d+)(?:-(\d+))?)?$/.exec(cleanStr);
 
   if (match) {
     const filePath = match[1].trim();
     let start: number | null = null;
     let end: number | null = null;
     if (match[2] && match[3]) {
-      start = parseInt(match[2], 10);
-      end = parseInt(match[3], 10);
+      start = Number.parseInt(match[2], 10);
+      end = Number.parseInt(match[3], 10);
     } else if (match[2]) {
-      start = parseInt(match[2], 10);
+      start = Number.parseInt(match[2], 10);
       end = start;
     }
     return { file: filePath, startLine: start, endLine: end };
@@ -113,60 +113,85 @@ function parseLocation(locationStr: string | null): Location {
  * @param content - The markdown string to parse.
  * @returns An array of structured findings extracted from the markdown.
  */
-export function parseMarkdownToDict(content: string): Finding[] {
-  const findings: Finding[] = [];
+function extractRecommendationAndCode(section: string): {
+  recommendation: string | null;
+  codeSuggestion: string | null;
+} {
+  let codeSuggestion: string | null = null;
+  let recommendation = extractFromSection(section, "Recommendation");
+  if (!recommendation) {
+    return { recommendation, codeSuggestion };
+  }
 
-  // TODO: Implement safeguards such as input length limits and complexity checks on the markdown content before parsing.
-  // Consider using a more robust markdown parser library if performance becomes an issue.
+  // Extract code blocks from recommendation (```language...code...```)
+  const fenceStart = recommendation.indexOf('```');
+  if (fenceStart === -1) {
+    return { recommendation, codeSuggestion };
+  }
+
+  const afterOpen = recommendation.slice(fenceStart + 3);
+  const fenceEnd = afterOpen.indexOf('```');
+  if (fenceEnd === -1) {
+    return { recommendation, codeSuggestion };
+  }
+
+  const newlineIdx = afterOpen.indexOf('\n');
+  codeSuggestion =
+    newlineIdx !== -1 && newlineIdx < fenceEnd
+      ? afterOpen.slice(newlineIdx + 1, fenceEnd).trim()
+      : '';
+  const fullBlockEnd = fenceStart + 3 + fenceEnd + 3;
+  recommendation = (
+    recommendation.slice(0, fenceStart) + recommendation.slice(fullBlockEnd)
+  ).trim();
+
+  return { recommendation, codeSuggestion };
+}
+
+function parseSection(section: string): Finding {
+  const rawSource = extractFromSection(section, "Source Location");
+  const rawSink = extractFromSection(section, "Sink Location");
+
+  let lineContent = extractFromSection(section, "Line Content");
+  if (lineContent) {
+    lineContent = lineContent.replace(/^```[a-z]*\n|```$/gm, '').trim();
+  }
+
+  const { recommendation, codeSuggestion } = extractRecommendationAndCode(section);
+
+  return {
+    vulnerability: extractFromSection(section, "Vulnerability"),
+    vulnerabilityType: extractFromSection(section, "Vulnerability Type"),
+    severity: extractFromSection(section, "Severity"),
+    dataType: extractFromSection(section, "Data Type"),
+    sourceLocation: parseLocation(rawSource),
+    sinkLocation: parseLocation(rawSink),
+    lineContent,
+    description: extractFromSection(section, "Description"),
+    recommendation,
+    codeSuggestion,
+  } as Finding;
+}
+
+/**
+ * Parses a markdown security report into a list of structured Finding objects.
+ *
+ * @param content - The raw markdown content of the security report.
+ * @returns An array of Finding objects parsed from the markdown.
+ */
+export function parseMarkdownToDict(content: string): Finding[] {
+  // Note: For very large inputs, consider adding length limits or a dedicated markdown parser.
 
   // Remove markdown bullet points (only at line start), markdown emphasis, and preserve hyphens/underscores in text
   const cleanContent = content
-    .replace(/^\s*[\*\-]\s*/gm, '') // Remove bullet points at line start
-    .replace(/\*\*/g, ''); // Remove ** markdown
-  
+    .replace(/^[ \t]*[*-][ \t]*/gm, '') // Remove bullet points at line start
+    .split('**').join(''); // Remove ** markdown
+
   // Split by "Vulnerability:" preceded by newline
-  const sections = cleanContent.split(/\n(?=#{1,6} |\s*Vulnerability:)/);
+  const sections = cleanContent.split(/\n(?=#{1,6} |[ \t]*Vulnerability:)/);
 
-  for (let section of sections) {
-    section = section.trim();
-    if (!section || !section.includes("Vulnerability:")) continue;
-
-    const rawSource = extractFromSection(section, "Source Location");
-    const rawSink = extractFromSection(section, "Sink Location");
-
-    let lineContent = extractFromSection(section, "Line Content");
-    if (lineContent) {
-      lineContent = lineContent.replace(/^```[a-z]*\n|```$/gm, '').trim();
-    }
-
-    let codeSuggestion: string | null = null;
-    let recommendation = extractFromSection(section, "Recommendation");
-    if (recommendation) {
-      // Extract code blocks from recommendation (```language...code...```)
-      const codeMatch = recommendation.match(/```[^\n`]*\n?([\s\S]*?)```/);
-      codeSuggestion = codeMatch ? codeMatch[1].trim() : null;
-
-      // Remove code blocks from recommendation text
-      if (codeMatch) {
-        recommendation = recommendation.replace(codeMatch[0], '').trim();
-      } else {
-        recommendation = recommendation.replace(/```[a-z]*\n[\s\S]*?```/g, '').trim();
-      }
-    }
-
-    findings.push({
-      vulnerability: extractFromSection(section, "Vulnerability"),
-      vulnerabilityType: extractFromSection(section, "Vulnerability Type"),
-      severity: extractFromSection(section, "Severity"),
-      dataType: extractFromSection(section, "Data Type"),
-      sourceLocation: parseLocation(rawSource),
-      sinkLocation: parseLocation(rawSink),
-      lineContent,
-      description: extractFromSection(section, "Description"),
-      recommendation,
-      codeSuggestion
-    } as Finding);
-  }
-
-  return findings;
+  return sections
+    .map((section) => section.trim())
+    .filter((section) => section.includes("Vulnerability:"))
+    .map(parseSection);
 }

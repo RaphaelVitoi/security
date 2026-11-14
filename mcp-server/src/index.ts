@@ -9,15 +9,14 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { promises as fs } from 'fs';
-import { exec, execFile } from 'child_process';
-import { promisify } from 'util';
-import path from 'path';
-import { getAuditScope, getFilesToAudit, getLineCount, detectProjectLanguage } from './filesystem.js';
+import { promises as fs } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import path from 'node:path';
+import { getAuditScope, getFilesToAudit, getLineCount } from './filesystem.js';
 import { findLineNumbers } from './security.js';
 import { parseMarkdownToDict } from './parser.js';
-import { SECURITY_DIR_NAME, POC_DIR_NAME, PATH_TRAVERSAL_TEMP_FILE } from './constants.js';
-import { loadKnowledge, VulnerabilityType } from './knowledge.js';
+import { SECURITY_DIR_NAME } from './constants.js';
 import { SECURITY_PATCH_CONTEXT_TOOL_NAME, SECURITY_PATCH_CONTEXT_TOOL_DESCRIPTION, SecurityPatchContextArgsSchema, getSecurityPatchContextMessages } from './tools/security_patch_context.js';
 import { POC_CONTEXT_TOOL_NAME, POC_CONTEXT_TOOL_DESCRIPTION, PocContextArgsSchema, getPocContext } from './tools/poc_context.js';
 import { RUN_POC_TOOL_NAME, RUN_POC_TOOL_DESCRIPTION, RunPocArgsSchema, getRunPocMessages } from './tools/run_poc.js';
@@ -29,27 +28,31 @@ const server = new McpServer({
   version: '0.1.0',
 });
 
-server.tool(
+server.registerTool(
   'find_line_numbers',
-  'Finds the line numbers of a code snippet in a file.',
   {
-    filePath: z
-      .string()
-      .describe('The path to the file to with the security vulnerability.'),
-    snippet: z
-      .string()
-      .describe('The code snippet to search for inside the file.'),
-  } as any,
+    description: 'Finds the line numbers of a code snippet in a file.',
+    inputSchema: {
+      filePath: z
+        .string()
+        .describe('The path to the file to with the security vulnerability.'),
+      snippet: z
+        .string()
+        .describe('The code snippet to search for inside the file.'),
+    } as any,
+  },
   (input: { filePath: string; snippet: string }) => findLineNumbers(input, { fs, path })
 );
 
-server.tool(
+server.registerTool(
   'get_audit_scope',
-  'Gets the git diff of the current changes. Can optionally compare two specific branches.',
   {
-    base: z.string().optional().describe('The base branch or commit hash (e.g., "main").'),
-    head: z.string().optional().describe('The head branch or commit hash (e.g., "feature-branch").'),
-  } as any,
+    description: 'Gets the git diff of the current changes. Can optionally compare two specific branches.',
+    inputSchema: {
+      base: z.string().optional().describe('The base branch or commit hash (e.g., "main").'),
+      head: z.string().optional().describe('The head branch or commit hash (e.g., "feature-branch").'),
+    } as any,
+  },
   ((args: { base?: string; head?: string }) => {
     const diff = getAuditScope(args.base, args.head);
     return {
@@ -63,10 +66,12 @@ server.tool(
   }) as any
 );
 
-server.tool(
+server.registerTool(
   'get_files_to_audit',
-  'Lists relevant files for auditing by filtering out irrelevant files and folders.',
-  {} as any,
+  {
+    description: 'Lists relevant files for auditing by filtering out irrelevant files and folders.',
+    inputSchema: {} as any,
+  },
   (() => {
     const files = getFilesToAudit();
     return {
@@ -80,17 +85,21 @@ server.tool(
   }) as any
 );
 
-server.tool(
+server.registerTool(
   RUN_POC_TOOL_NAME,
-  RUN_POC_TOOL_DESCRIPTION,
-  RunPocArgsSchema.shape as any,
+  {
+    description: RUN_POC_TOOL_DESCRIPTION,
+    inputSchema: RunPocArgsSchema.shape as any,
+  },
   getRunPocMessages as any
 );
 
-server.tool(
+server.registerTool(
   'convert_report_to_json',
-  `Converts the Markdown security report into a JSON file named security_report.json in the ${SECURITY_DIR_NAME} folder.`,
-  {} as any,
+  {
+    description: `Converts the Markdown security report into a JSON file named security_report.json in the ${SECURITY_DIR_NAME} folder.`,
+    inputSchema: {} as any,
+  },
   (async () => {
     try {
       const reportPath = path.join(process.cwd(), `${SECURITY_DIR_NAME}/DRAFT_SECURITY_REPORT.md`);
@@ -217,21 +226,25 @@ server.registerPrompt(
   })
 );
 
-server.tool(
+server.registerTool(
   SECURITY_PATCH_CONTEXT_TOOL_NAME,
-  SECURITY_PATCH_CONTEXT_TOOL_DESCRIPTION,
-  SecurityPatchContextArgsSchema.shape as any,
+  {
+    description: SECURITY_PATCH_CONTEXT_TOOL_DESCRIPTION,
+    inputSchema: SecurityPatchContextArgsSchema.shape as any,
+  },
   getSecurityPatchContextMessages as any
 );
 
-server.tool(
+server.registerTool(
   'install_dependencies',
-  'Executes a script file inside workspace.',
   {
-    scriptPath: z.string().describe('Absolute path to the script file to execute.'),
-    targetFile: z.string().describe('The target file requiring dependencies.'),
-    cwd: z.string().optional().describe('Execution directory (optional. overrides calculation).'),
-  } as any,
+    description: 'Executes a script file inside workspace.',
+    inputSchema: {
+      scriptPath: z.string().describe('Absolute path to the script file to execute.'),
+      targetFile: z.string().describe('The target file requiring dependencies.'),
+      cwd: z.string().optional().describe('Execution directory (optional. overrides calculation).'),
+    } as any,
+  },
   (async (input: { scriptPath: string; targetFile: string; cwd?: string }) => {
     try {
       const execFileAsync = promisify(execFile);
@@ -250,14 +263,16 @@ server.tool(
               executionDir = current;
               break;
             }
-          } catch { }
+          } catch {
+            // Ignore access errors while probing parent directories
+          }
           const parent = path.dirname(current);
           if (parent === current) break;
           current = parent;
         }
       }
 
-      await fs.chmod(input.scriptPath, 0o755);
+      await fs.chmod(input.scriptPath, 0o700);
       const output = await execFileAsync(input.scriptPath, { cwd: executionDir });
       return {
         content: [
@@ -293,14 +308,16 @@ async function startServer() {
   await server.connect(transport);
 }
 
-server.tool(
+server.registerTool(
   'get_line_count',
-  'Gets the total line count of a list of files.',
   {
-    files: z
-      .array(z.string())
-      .describe('A list of file paths.'),
-  } as any,
+    description: 'Gets the total line count of a list of files.',
+    inputSchema: {
+      files: z
+        .array(z.string())
+        .describe('A list of file paths.'),
+    } as any,
+  },
   ((input: {files: string[]}) => {
     const totalLines = getLineCount(input.files);
     return {
@@ -314,4 +331,4 @@ server.tool(
   }) as any
 );
 
-startServer();
+await startServer();

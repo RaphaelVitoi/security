@@ -38,7 +38,7 @@ jobs:
       # The MCP server needs its dependencies bundled in the release
       - name: Install MCP server dependencies
         working-directory: ./mcp-server
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       # 4. Runs your build script
       - name: Run build
@@ -89,14 +89,14 @@ jobs:
           DOWNLOAD_URL="https://github.com/google/osv-scanner/releases/download/${OSV_SCANNER_VERSION}/${SOURCE_BINARY}"
           
           echo "Downloading binary from: ${DOWNLOAD_URL}"
-          curl -Lf -o "${SOURCE_BINARY}" "${DOWNLOAD_URL}"
+          curl --proto '=https' --tlsv1.2 -Lf -o "${SOURCE_BINARY}" "${DOWNLOAD_URL}"
           chmod +x ${SOURCE_BINARY}
           
           echo "Binary downloaded and prepared."
           ls -l
 
       - name: Install slsa-verifier
-        uses: slsa-framework/slsa-verifier/actions/installer@v2.7.1
+        uses: slsa-framework/slsa-verifier/actions/installer@ea584f4502babc6f60d9bc799dbbb13c1caa9ee6 # v2.7.1
 
       - name: Verify OSV scanner binary
         env:
@@ -106,7 +106,7 @@ jobs:
           PROVENANCE_URL="https://github.com/google/osv-scanner/releases/download/${OSV_SCANNER_VERSION}/multiple.intoto.jsonl"
 
           echo "Downloading provenance from: ${PROVENANCE_URL}"
-          curl -Lf -o multiple.intoto.jsonl "${PROVENANCE_URL}"
+          curl --proto '=https' --tlsv1.2 -Lf -o multiple.intoto.jsonl "${PROVENANCE_URL}"
 
           echo "Verifying binary with slsa-verifier"
           slsa-verifier verify-artifact \

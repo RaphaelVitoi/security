@@ -235,6 +235,39 @@ server.registerTool(
   getSecurityPatchContextMessages as any
 );
 
+const SAFE_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
+const SCRIPT_INTERPRETERS: Readonly<Record<string, string>> = {
+  '.js': process.execPath,
+  '.mjs': process.execPath,
+  '.cjs': process.execPath,
+  '.sh': process.platform === 'win32' ? 'bash' : '/bin/sh',
+  '.bash': process.platform === 'win32' ? 'bash' : '/bin/sh',
+};
+
+async function resolveSafeWorkspacePath(
+  workspaceRoot: string,
+  rawPath: string
+): Promise<string | null> {
+  const candidate = path.resolve(workspaceRoot, rawPath);
+  const rel = path.relative(workspaceRoot, candidate);
+  if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) {
+    return null;
+  }
+  const safeSegments: string[] = [];
+  for (const segment of rel.split(path.sep)) {
+    if (!segment || segment === '.' || segment === '..' || !SAFE_SEGMENT_RE.test(segment)) {
+      return null;
+    }
+    safeSegments.push(segment);
+  }
+  const sanitized = path.join(workspaceRoot, ...safeSegments);
+  const canonical = await fs.realpath(sanitized);
+  if (canonical !== workspaceRoot && !canonical.startsWith(workspaceRoot + path.sep)) {
+    return null;
+  }
+  return canonical;
+}
+
 server.registerTool(
   'install_dependencies',
   {
@@ -249,11 +282,8 @@ server.registerTool(
     try {
       const execFileAsync = promisify(execFile);
       const workspaceRoot = await fs.realpath(process.cwd());
-      const resolvedScriptPath = await fs.realpath(path.resolve(input.scriptPath));
-      if (
-        resolvedScriptPath !== workspaceRoot &&
-        !resolvedScriptPath.startsWith(workspaceRoot + path.sep)
-      ) {
+      const resolvedScriptPath = await resolveSafeWorkspacePath(workspaceRoot, input.scriptPath);
+      if (!resolvedScriptPath) {
         return {
           content: [
             {
@@ -267,37 +297,17 @@ server.registerTool(
         };
       }
 
-      let executionDir = input.cwd;
-      if (!executionDir) {
-        const startDir = path.dirname(input.targetFile);
-        executionDir = startDir;
-
-        let current = startDir;
-        for (let i = 0; i < 5; i++) {
-          try {
-            const hasNode = await fs.access(path.join(current, 'package.json')).then(() => true).catch(() => false);
-            const hasPy = await fs.access(path.join(current, 'requirements.txt')).then(() => true).catch(() => false);
-            if (hasNode || hasPy) {
-              executionDir = current;
-              break;
-            }
-          } catch {
-            // Ignore access errors while probing parent directories
-          }
-          const parent = path.dirname(current);
-          if (parent === current) break;
-          current = parent;
-        }
-      }
-
-      const resolvedCwd = await fs.realpath(path.resolve(executionDir));
-      if (resolvedCwd !== workspaceRoot && !resolvedCwd.startsWith(workspaceRoot + path.sep)) {
+      const scriptExt = path.extname(resolvedScriptPath).toLowerCase();
+      const interpreter = Object.prototype.hasOwnProperty.call(SCRIPT_INTERPRETERS, scriptExt)
+        ? SCRIPT_INTERPRETERS[scriptExt]
+        : undefined;
+      if (!interpreter) {
         return {
           content: [
             {
               type: 'text',
               text: JSON.stringify({
-                error: 'Security Error: execution directory must reside inside the workspace root.',
+                error: 'Security Error: unsupported script extension.',
               }),
             },
           ],
@@ -305,11 +315,73 @@ server.registerTool(
         };
       }
 
-      await fs.chmod(resolvedScriptPath, 0o700);
-      const output = await execFileAsync(resolvedScriptPath, [], {
+      let resolvedCwd: string;
+      if (input.cwd !== undefined) {
+        const cwdCandidate = path.resolve(workspaceRoot, input.cwd);
+        if (cwdCandidate === workspaceRoot) {
+          resolvedCwd = workspaceRoot;
+        } else {
+          const safeCwd = await resolveSafeWorkspacePath(workspaceRoot, input.cwd);
+          if (!safeCwd) {
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify({
+                    error: 'Security Error: execution directory must reside inside the workspace root.',
+                  }),
+                },
+              ],
+              isError: true,
+            };
+          }
+          resolvedCwd = safeCwd;
+        }
+      } else {
+        const safeTargetFile = await resolveSafeWorkspacePath(workspaceRoot, input.targetFile);
+        if (!safeTargetFile) {
+          return {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  error: 'Security Error: targetFile must reside inside the workspace root.',
+                }),
+              },
+            ],
+            isError: true,
+          };
+        }
+        const startDir = path.dirname(safeTargetFile);
+        resolvedCwd = startDir;
+
+        let current = startDir;
+        for (let i = 0; i < 5; i++) {
+          if (current !== workspaceRoot && !current.startsWith(workspaceRoot + path.sep)) {
+            break;
+          }
+          try {
+            const hasNode = await fs.access(path.join(current, 'package.json')).then(() => true).catch(() => false);
+            const hasPy = await fs.access(path.join(current, 'requirements.txt')).then(() => true).catch(() => false);
+            if (hasNode || hasPy) {
+              resolvedCwd = current;
+              break;
+            }
+          } catch {
+            // Ignore access errors while probing parent directories
+          }
+          if (current === workspaceRoot) break;
+          const parent = path.dirname(current);
+          if (parent === current) break;
+          current = parent;
+        }
+      }
+
+      const output = await execFileAsync(interpreter, [resolvedScriptPath], {
         cwd: resolvedCwd,
         timeout: 60_000,
         maxBuffer: 10 * 1024 * 1024,
+        shell: false,
       });
       return {
         content: [

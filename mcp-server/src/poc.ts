@@ -175,8 +175,17 @@ export async function runPoc(
     let safePocDir = lexicalSafePocDir;
     let resolvedFilePath = lexicalFilePath;
     if (typeof dependencies.fs.realpath === 'function') {
-      safePocDir = await dependencies.fs.realpath(lexicalSafePocDir).catch(() => lexicalSafePocDir);
-      resolvedFilePath = await dependencies.fs.realpath(lexicalFilePath).catch(() => lexicalFilePath);
+      try {
+        safePocDir = await dependencies.fs.realpath(lexicalSafePocDir);
+        resolvedFilePath = await dependencies.fs.realpath(lexicalFilePath);
+      } catch {
+        return {
+          stdout: '',
+          stderr: '',
+          error: `Security Error: Unable to resolve canonical PoC path for '${lexicalFilePath}'.`,
+          isSecurityError: true,
+        };
+      }
       if (!resolvedFilePath.startsWith(safePocDir + dependencies.path.sep)) {
         return {
           stdout: '',

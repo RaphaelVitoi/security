@@ -5,7 +5,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, promises as fs } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { IGNORED_EXTENSIONS, IGNORED_FILES, IGNORED_FOLDERS } from './constants.js';
 
@@ -120,15 +120,15 @@ export function getFilesToAudit(): string[] {
  */
 export const getLineCount = (files: string[]): number => {
   let totalLines = 0;
-  let workspaceRoot = process.cwd();
+  let workspaceRoot: string;
   try {
-    workspaceRoot = path.resolve(workspaceRoot);
+    workspaceRoot = realpathSync(process.cwd());
   } catch {
     return 0;
   }
   for (const file of files) {
     try {
-      const resolved = path.resolve(workspaceRoot, file);
+      const resolved = realpathSync(path.resolve(workspaceRoot, file));
       if (resolved !== workspaceRoot && !resolved.startsWith(workspaceRoot + path.sep)) {
         console.error(`Skipping path outside workspace: ${file}`);
         continue;

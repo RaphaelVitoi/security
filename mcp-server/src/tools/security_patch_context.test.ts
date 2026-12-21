@@ -5,6 +5,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import path from 'node:path';
 import { getSecurityPatchContextMessages, SecurityPatchContextArgs } from './security_patch_context.js';
 import { VulnerabilityType } from '../knowledge.js';
 
@@ -24,11 +25,13 @@ vi.mock('../knowledge.js', async () => {
 // Mock fs
 const fsMocks = vi.hoisted(() => ({
   readFile: vi.fn(),
+  realpath: vi.fn(async (p: string) => p),
 }));
 
 vi.mock('fs', async () => ({
   promises: {
     readFile: fsMocks.readFile,
+    realpath: fsMocks.realpath,
   },
 }));
 
@@ -43,7 +46,7 @@ describe('getSecurityPatchContextMessages', () => {
 
     const args: SecurityPatchContextArgs = {
       vulnerability: VulnerabilityType.PathTraversal,
-      filePath: '/app/server.ts',
+      filePath: path.join(process.cwd(), 'server.ts'),
       pocFilePath: '',
       vulnerabilityContext: 'Line 10: Unsafe input',
     };
@@ -67,7 +70,7 @@ describe('getSecurityPatchContextMessages', () => {
 
     const args: SecurityPatchContextArgs = {
       vulnerability: VulnerabilityType.PathTraversal,
-      filePath: '/protected/file.ts',
+      filePath: path.join(process.cwd(), 'protected', 'file.ts'),
       pocFilePath: '',
       vulnerabilityContext: 'Line 10: Unsafe input',
     };
@@ -76,5 +79,19 @@ describe('getSecurityPatchContextMessages', () => {
     const content = result.content[0].text;
 
     expect(content).toContain('Error reading file: Access denied');
+  });
+
+  it('should reject file paths outside workspace root', async () => {
+    knowledgeMocks.loadKnowledge.mockResolvedValue('## Remediation Guide');
+    const args: SecurityPatchContextArgs = {
+      vulnerability: VulnerabilityType.PathTraversal,
+      filePath: '/etc/passwd',
+      pocFilePath: '',
+      vulnerabilityContext: 'Escape attempt',
+    };
+
+    const result = await getSecurityPatchContextMessages(args);
+    expect(result.content[0].text).toContain('Security Error: filePath is outside of the workspace root.');
+    expect(fsMocks.readFile).not.toHaveBeenCalled();
   });
 });

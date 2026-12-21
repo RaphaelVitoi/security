@@ -39,11 +39,13 @@ async function pathExists(p: string, deps: PocDependencies): Promise<boolean> {
 }
 
 async function createVenv(venvDir: string, deps: PocDependencies, systemSitePackages = false): Promise<void> {
-  const flag = systemSitePackages ? '--system-site-packages ' : '';
+  const args = systemSitePackages
+    ? ['-m', 'venv', '--system-site-packages', venvDir]
+    : ['-m', 'venv', venvDir];
   try {
-    await deps.execAsync(`python3 -m venv ${flag}"${venvDir}"`);
+    await deps.execFileAsync('python3', args);
   } catch {
-    await deps.execAsync(`python -m venv ${flag}"${venvDir}"`);
+    await deps.execFileAsync('python', args);
   }
 }
 
@@ -66,16 +68,18 @@ async function preparePythonCommand(
   const hasProjectRequirements = await pathExists(deps.path.join(projectRoot, 'requirements.txt'), deps);
 
   if (hasProjectPyproject) {
-    await deps.execAsync(`"${pythonBin}" -m pip install -e "${projectRoot}"`).catch(() => {});
+    await deps.execFileAsync(pythonBin, ['-m', 'pip', 'install', '-e', projectRoot]).catch(() => {});
   } else if (hasProjectRequirements) {
-    await deps.execAsync(`"${pythonBin}" -m pip install -r "${deps.path.join(projectRoot, 'requirements.txt')}"`).catch(() => {});
+    await deps
+      .execFileAsync(pythonBin, ['-m', 'pip', 'install', '-r', deps.path.join(projectRoot, 'requirements.txt')])
+      .catch(() => {});
   }
 
   if (await pathExists(deps.path.join(pocDir, 'pyproject.toml'), deps)) {
-    await deps.execAsync(`"${pythonBin}" -m pip install .`, { cwd: pocDir }).catch(() => {});
+    await deps.execFileAsync(pythonBin, ['-m', 'pip', 'install', '.'], { cwd: pocDir }).catch(() => {});
   }
   if (await pathExists(deps.path.join(pocDir, 'requirements.txt'), deps)) {
-    await deps.execAsync(`"${pythonBin}" -m pip install -r requirements.txt`, { cwd: pocDir }).catch(() => {});
+    await deps.execFileAsync(pythonBin, ['-m', 'pip', 'install', '-r', 'requirements.txt'], { cwd: pocDir }).catch(() => {});
   }
 
   return { runCmd: pythonBin, runArgs: [filePath] };
@@ -94,10 +98,10 @@ async function prepareCommand(
   if (ext === '.go') {
     const hasGoMod = await pathExists(deps.path.join(pocDir, 'go.mod'), deps);
     if (!hasGoMod) {
-      await deps.execAsync('go mod init poc', { cwd: pocDir }).catch(() => {});
+      await deps.execFileAsync('go', ['mod', 'init', 'poc'], { cwd: pocDir }).catch(() => {});
     }
     try {
-      await deps.execAsync('go mod tidy', { cwd: pocDir });
+      await deps.execFileAsync('go', ['mod', 'tidy'], { cwd: pocDir });
     } catch {
       // Ignore errors from install step, as it might fail if no dependency configuration file exists,
       // but we still want to attempt running the PoC.
@@ -154,30 +158,45 @@ export async function runPoc(
   dependencies: PocDependencies = DEFAULT_POC_DEPS
 ): Promise<RunPocResult> {
   try {
-    const pocDir = dependencies.path.dirname(filePath);
     const pocFileName = dependencies.path.basename(filePath);
 
-    // Only write the path traversal temp file if the PoC is actually for a path traversal vulnerability.
+    // Validate BEFORE any filesystem write: confine to safe PoC directory (including symlink resolution)
+    const lexicalFilePath = dependencies.path.resolve(filePath);
+    const lexicalSafePocDir = dependencies.path.resolve(process.cwd(), POC_DIR);
+    if (!lexicalFilePath.startsWith(lexicalSafePocDir + dependencies.path.sep)) {
+      return {
+        stdout: '',
+        stderr: '',
+        error: `Security Error: PoC execution is restricted to files within '${lexicalSafePocDir}'. Attempted to access '${lexicalFilePath}'.`,
+        isSecurityError: true,
+      };
+    }
+
+    let safePocDir = lexicalSafePocDir;
+    let resolvedFilePath = lexicalFilePath;
+    if (typeof dependencies.fs.realpath === 'function') {
+      safePocDir = await dependencies.fs.realpath(lexicalSafePocDir).catch(() => lexicalSafePocDir);
+      resolvedFilePath = await dependencies.fs.realpath(lexicalFilePath).catch(() => lexicalFilePath);
+      if (!resolvedFilePath.startsWith(safePocDir + dependencies.path.sep)) {
+        return {
+          stdout: '',
+          stderr: '',
+          error: `Security Error: PoC execution is restricted to files within '${safePocDir}'. Attempted to access '${resolvedFilePath}'.`,
+          isSecurityError: true,
+        };
+      }
+    }
+
+    const pocDir = dependencies.path.dirname(resolvedFilePath);
+
+    // Only write the path traversal temp file AFTER path confinement passes.
     if (pocFileName.includes('path_traversal')) {
       const tempFilePath = dependencies.path.join(process.cwd(), PATH_TRAVERSAL_TEMP_FILE);
       await dependencies.fs.writeFile(tempFilePath, 'This is a path traversal test file to verify the vulnerability.');
     }
 
-    // Validate that the filePath is within the safe PoC directory
-    const resolvedFilePath = dependencies.path.resolve(filePath);
-    const safePocDir = dependencies.path.resolve(process.cwd(), POC_DIR);
-
-    if (!resolvedFilePath.startsWith(safePocDir + dependencies.path.sep)) {
-      return {
-        stdout: '',
-        stderr: '',
-        error: `Security Error: PoC execution is restricted to files within '${safePocDir}'. Attempted to access '${resolvedFilePath}'.`,
-        isSecurityError: true,
-      };
-    }
-
-    const ext = dependencies.path.extname(filePath).toLowerCase();
-    const { runCmd, runArgs } = await prepareCommand(filePath, pocDir, dependencies);
+    const ext = dependencies.path.extname(resolvedFilePath).toLowerCase();
+    const { runCmd, runArgs } = await prepareCommand(resolvedFilePath, pocDir, dependencies);
 
     const execOptions: any = { cwd: pocDir };
     if (runCmd === 'npx') {

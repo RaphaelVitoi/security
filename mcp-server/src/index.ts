@@ -177,7 +177,7 @@ server.registerTool(
   POC_CONTEXT_TOOL_NAME,
   {
     description: POC_CONTEXT_TOOL_DESCRIPTION,
-    inputSchema: PocContextArgsSchema as any,
+    inputSchema: PocContextArgsSchema.shape as any,
   },
   getPocContext as any
 );
@@ -248,8 +248,26 @@ server.registerTool(
   (async (input: { scriptPath: string; targetFile: string; cwd?: string }) => {
     try {
       const execFileAsync = promisify(execFile);
-      let executionDir = input.cwd;
+      const workspaceRoot = await fs.realpath(process.cwd());
+      const resolvedScriptPath = await fs.realpath(path.resolve(input.scriptPath));
+      if (
+        resolvedScriptPath !== workspaceRoot &&
+        !resolvedScriptPath.startsWith(workspaceRoot + path.sep)
+      ) {
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                error: 'Security Error: scriptPath must reside inside the workspace root.',
+              }),
+            },
+          ],
+          isError: true,
+        };
+      }
 
+      let executionDir = input.cwd;
       if (!executionDir) {
         const startDir = path.dirname(input.targetFile);
         executionDir = startDir;
@@ -272,8 +290,27 @@ server.registerTool(
         }
       }
 
-      await fs.chmod(input.scriptPath, 0o700);
-      const output = await execFileAsync(input.scriptPath, { cwd: executionDir });
+      const resolvedCwd = await fs.realpath(path.resolve(executionDir));
+      if (resolvedCwd !== workspaceRoot && !resolvedCwd.startsWith(workspaceRoot + path.sep)) {
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                error: 'Security Error: execution directory must reside inside the workspace root.',
+              }),
+            },
+          ],
+          isError: true,
+        };
+      }
+
+      await fs.chmod(resolvedScriptPath, 0o700);
+      const output = await execFileAsync(resolvedScriptPath, [], {
+        cwd: resolvedCwd,
+        timeout: 60_000,
+        maxBuffer: 10 * 1024 * 1024,
+      });
       return {
         content: [
           {

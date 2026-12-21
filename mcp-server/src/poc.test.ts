@@ -39,7 +39,7 @@ describe('runPoc', () => {
 
     expect(mockExecAsync).toHaveBeenCalledTimes(0);
     expect(mockExecFileAsync).toHaveBeenCalledTimes(1);
-    expect(mockExecFileAsync).toHaveBeenCalledWith('node', [`${POC_DIR}/test.js`], expect.any(Object));
+    expect(mockExecFileAsync).toHaveBeenCalledWith('node', [path.resolve(`${POC_DIR}/test.js`)], expect.any(Object));
     expect(result.stdout).toBe('output');
     expect(result.stderr).toBe('');
   });
@@ -53,9 +53,9 @@ describe('runPoc', () => {
       { fs: { access: vi.fn().mockRejectedValue(new Error()), writeFile: vi.fn() } as any, path: mockPath as any, execAsync: mockExecAsync as any, execFileAsync: mockExecFileAsync as any }
     );
 
-    expect(mockExecAsync).toHaveBeenCalledWith(expect.stringContaining('python3 -m venv'));
-    expect(mockExecFileAsync).toHaveBeenCalledTimes(1);
-    expect(mockExecFileAsync).toHaveBeenCalledWith(expect.stringContaining('python'), [`${POC_DIR}/test.py`], expect.any(Object));
+    expect(mockExecAsync).toHaveBeenCalledTimes(0);
+    expect(mockExecFileAsync).toHaveBeenCalledWith('python3', ['-m', 'venv', expect.any(String)]);
+    expect(mockExecFileAsync).toHaveBeenCalledWith(expect.stringContaining('python'), [path.resolve(`${POC_DIR}/test.py`)], expect.any(Object));
     expect(result.stdout).toBe('output');
     expect(result.stderr).toBe('');
   });
@@ -69,11 +69,11 @@ describe('runPoc', () => {
       { fs: { access: vi.fn().mockRejectedValue(new Error()), writeFile: vi.fn() } as any, path: mockPath as any, execAsync: mockExecAsync as any, execFileAsync: mockExecFileAsync as any }
     );
 
-    expect(mockExecAsync).toHaveBeenCalledTimes(2);
-    expect(mockExecAsync).toHaveBeenNthCalledWith(1, 'go mod init poc', { cwd: POC_DIR });
-    expect(mockExecAsync).toHaveBeenNthCalledWith(2, 'go mod tidy', { cwd: POC_DIR });
-    expect(mockExecFileAsync).toHaveBeenCalledTimes(1);
-    expect(mockExecFileAsync).toHaveBeenCalledWith('go', ['run', `${POC_DIR}/test.go`], expect.any(Object));
+    expect(mockExecAsync).toHaveBeenCalledTimes(0);
+    expect(mockExecFileAsync).toHaveBeenCalledTimes(3);
+    expect(mockExecFileAsync).toHaveBeenNthCalledWith(1, 'go', ['mod', 'init', 'poc'], { cwd: path.resolve(POC_DIR) });
+    expect(mockExecFileAsync).toHaveBeenNthCalledWith(2, 'go', ['mod', 'tidy'], { cwd: path.resolve(POC_DIR) });
+    expect(mockExecFileAsync).toHaveBeenNthCalledWith(3, 'go', ['run', path.resolve(`${POC_DIR}/test.go`)], expect.any(Object));
     expect(result.stdout).toBe('output');
     expect(result.stderr).toBe('');
   });

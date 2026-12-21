@@ -7,6 +7,7 @@
 import { z } from 'zod';
 import { loadKnowledge, VulnerabilityType } from '../knowledge.js';
 import { promises as fs } from 'node:fs';
+import path from 'node:path';
 
 export const SECURITY_PATCH_CONTEXT_TOOL_NAME = 'security_patch_context';
 export const SECURITY_PATCH_CONTEXT_TOOL_DESCRIPTION = 'Fetches context about a security vulnerability in a given file. Do not call this tool directly from a user prompt; instead, you MUST invoke the `security-patcher` skill, which will orchestrate the use of this tool and the patching process.';
@@ -27,7 +28,13 @@ export async function getSecurityPatchContextMessages(args: SecurityPatchContext
 
   if (filePath) {
     try {
-      fileContent = await fs.readFile(filePath, 'utf-8');
+      const workspaceRoot = await fs.realpath(process.cwd());
+      const resolvedPath = await fs.realpath(path.resolve(workspaceRoot, filePath));
+      if (resolvedPath !== workspaceRoot && !resolvedPath.startsWith(workspaceRoot + path.sep)) {
+        fileContent = 'Security Error: filePath is outside of the workspace root.';
+      } else {
+        fileContent = await fs.readFile(resolvedPath, 'utf-8');
+      }
     } catch (e) {
       fileContent = `Error reading file: ${(e as Error).message}`;
     }

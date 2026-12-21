@@ -55,13 +55,16 @@ export function getAuditScope(base?: string, head?: string): string {
     // Default to working directory diff if no commits are provided
     const args: string[] = ["diff"];
 
-    // Add commit range if both base and head are provided
+    // Add commit range if both base and head are provided (reject flag injection)
     if (base !== undefined && head !== undefined) {
-        args.push(base, head);
+        if (base.startsWith('-') || head.startsWith('-')) {
+            throw new Error('Invalid git ref: refs must not start with "-"');
+        }
+        args.push(base, head, '--');
     }
     // Otherwise, if this is a GitHub repository, use origin/HEAD as the base
     else if (isGitHubRepository()) {
-        args.push('--merge-base', 'origin/HEAD');
+        args.push('--merge-base', 'origin/HEAD', '--');
     }
     return runGit(args);
 }
@@ -117,9 +120,20 @@ export function getFilesToAudit(): string[] {
  */
 export const getLineCount = (files: string[]): number => {
   let totalLines = 0;
+  let workspaceRoot = process.cwd();
+  try {
+    workspaceRoot = path.resolve(workspaceRoot);
+  } catch {
+    return 0;
+  }
   for (const file of files) {
     try {
-      const content = readFileSync(file, 'utf-8');
+      const resolved = path.resolve(workspaceRoot, file);
+      if (resolved !== workspaceRoot && !resolved.startsWith(workspaceRoot + path.sep)) {
+        console.error(`Skipping path outside workspace: ${file}`);
+        continue;
+      }
+      const content = readFileSync(resolved, 'utf-8');
       const lineCount = (content.match(/\n/g) || []).length;
       totalLines += lineCount;
     } catch (error) {

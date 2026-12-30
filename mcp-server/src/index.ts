@@ -268,6 +268,64 @@ async function resolveSafeWorkspacePath(
   return canonical;
 }
 
+function toolError(payload: Record<string, unknown>) {
+  return {
+    content: [
+      {
+        type: 'text' as const,
+        text: JSON.stringify(payload),
+      },
+    ],
+    isError: true as const,
+  };
+}
+
+async function findNearestManifestDir(startDir: string, workspaceRoot: string): Promise<string> {
+  let current = startDir;
+  for (let i = 0; i < 5; i++) {
+    if (current !== workspaceRoot && !current.startsWith(workspaceRoot + path.sep)) {
+      break;
+    }
+    try {
+      const hasNode = await fs.access(path.join(current, 'package.json')).then(() => true).catch(() => false);
+      const hasPy = await fs.access(path.join(current, 'requirements.txt')).then(() => true).catch(() => false);
+      if (hasNode || hasPy) {
+        return current;
+      }
+    } catch {
+      // Ignore access errors while probing parent directories
+    }
+    if (current === workspaceRoot) break;
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return startDir;
+}
+
+async function resolveInstallCwd(
+  workspaceRoot: string,
+  targetFile: string,
+  cwd?: string
+): Promise<{ cwd: string } | { error: string }> {
+  if (cwd !== undefined) {
+    const cwdCandidate = path.resolve(workspaceRoot, cwd);
+    if (cwdCandidate === workspaceRoot) {
+      return { cwd: workspaceRoot };
+    }
+    const safeCwd = await resolveSafeWorkspacePath(workspaceRoot, cwd);
+    if (!safeCwd) {
+      return { error: 'Security Error: execution directory must reside inside the workspace root.' };
+    }
+    return { cwd: safeCwd };
+  }
+  const safeTargetFile = await resolveSafeWorkspacePath(workspaceRoot, targetFile);
+  if (!safeTargetFile) {
+    return { error: 'Security Error: targetFile must reside inside the workspace root.' };
+  }
+  return { cwd: await findNearestManifestDir(path.dirname(safeTargetFile), workspaceRoot) };
+}
+
 server.registerTool(
   'install_dependencies',
   {
@@ -284,101 +342,24 @@ server.registerTool(
       const workspaceRoot = await fs.realpath(process.cwd());
       const resolvedScriptPath = await resolveSafeWorkspacePath(workspaceRoot, input.scriptPath);
       if (!resolvedScriptPath) {
-        return {
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify({
-                error: 'Security Error: scriptPath must reside inside the workspace root.',
-              }),
-            },
-          ],
-          isError: true,
-        };
+        return toolError({ error: 'Security Error: scriptPath must reside inside the workspace root.' });
       }
 
       const scriptExt = path.extname(resolvedScriptPath).toLowerCase();
-      const interpreter = Object.prototype.hasOwnProperty.call(SCRIPT_INTERPRETERS, scriptExt)
+      const interpreter = Object.hasOwn(SCRIPT_INTERPRETERS, scriptExt)
         ? SCRIPT_INTERPRETERS[scriptExt]
         : undefined;
       if (!interpreter) {
-        return {
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify({
-                error: 'Security Error: unsupported script extension.',
-              }),
-            },
-          ],
-          isError: true,
-        };
+        return toolError({ error: 'Security Error: unsupported script extension.' });
       }
 
-      let resolvedCwd: string;
-      if (input.cwd !== undefined) {
-        const cwdCandidate = path.resolve(workspaceRoot, input.cwd);
-        if (cwdCandidate === workspaceRoot) {
-          resolvedCwd = workspaceRoot;
-        } else {
-          const safeCwd = await resolveSafeWorkspacePath(workspaceRoot, input.cwd);
-          if (!safeCwd) {
-            return {
-              content: [
-                {
-                  type: 'text',
-                  text: JSON.stringify({
-                    error: 'Security Error: execution directory must reside inside the workspace root.',
-                  }),
-                },
-              ],
-              isError: true,
-            };
-          }
-          resolvedCwd = safeCwd;
-        }
-      } else {
-        const safeTargetFile = await resolveSafeWorkspacePath(workspaceRoot, input.targetFile);
-        if (!safeTargetFile) {
-          return {
-            content: [
-              {
-                type: 'text',
-                text: JSON.stringify({
-                  error: 'Security Error: targetFile must reside inside the workspace root.',
-                }),
-              },
-            ],
-            isError: true,
-          };
-        }
-        const startDir = path.dirname(safeTargetFile);
-        resolvedCwd = startDir;
-
-        let current = startDir;
-        for (let i = 0; i < 5; i++) {
-          if (current !== workspaceRoot && !current.startsWith(workspaceRoot + path.sep)) {
-            break;
-          }
-          try {
-            const hasNode = await fs.access(path.join(current, 'package.json')).then(() => true).catch(() => false);
-            const hasPy = await fs.access(path.join(current, 'requirements.txt')).then(() => true).catch(() => false);
-            if (hasNode || hasPy) {
-              resolvedCwd = current;
-              break;
-            }
-          } catch {
-            // Ignore access errors while probing parent directories
-          }
-          if (current === workspaceRoot) break;
-          const parent = path.dirname(current);
-          if (parent === current) break;
-          current = parent;
-        }
+      const cwdResult = await resolveInstallCwd(workspaceRoot, input.targetFile, input.cwd);
+      if ('error' in cwdResult) {
+        return toolError({ error: cwdResult.error });
       }
 
       const output = await execFileAsync(interpreter, [resolvedScriptPath], {
-        cwd: resolvedCwd,
+        cwd: cwdResult.cwd,
         timeout: 60_000,
         maxBuffer: 10 * 1024 * 1024,
         shell: false,
@@ -395,19 +376,11 @@ server.registerTool(
         ],
       };
     } catch (error: any) {
-      return {
-        content: [
-          {
-            type: 'text',
-            text: JSON.stringify({
-              error: error.message || String(error),
-              stdout: error.stdout || '',
-              stderr: error.stderr || '',
-            }),
-          },
-        ],
-        isError: true,
-      };
+      return toolError({
+        error: error.message || String(error),
+        stdout: error.stdout || '',
+        stderr: error.stderr || '',
+      });
     }
   }) as any
 );

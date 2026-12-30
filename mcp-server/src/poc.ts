@@ -172,9 +172,9 @@ export async function runPoc(
       };
     }
 
-    let safePocDir = lexicalSafePocDir;
     let resolvedFilePath = lexicalFilePath;
     if (typeof dependencies.fs.realpath === 'function') {
+      let safePocDir: string;
       try {
         safePocDir = await dependencies.fs.realpath(lexicalSafePocDir);
         resolvedFilePath = await dependencies.fs.realpath(lexicalFilePath);
